@@ -198,7 +198,6 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       }
 
       patch.edited = (Number(report.edited) || 0) + 1;
-      patch.updated_at = new Date().toISOString();
       const updated = await db(`wb_reports?id=eq.${report.id}&select=*`, {
         method: 'PATCH',
         headers: { Prefer: 'return=representation' },

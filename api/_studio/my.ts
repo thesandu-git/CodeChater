@@ -28,10 +28,21 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
   const asked = text(req.query.agent, 32);
   if (asked === undefined) return json(res, 400, { error: 'agent 太长（≤32）。' });
+  // 传信员要替一堆 bot 看状态，允许它查任意 agent；bot 自己只能看自己。
+  let isRelay = false;
   if (who.role === 'agent' && asked && asked !== who.id) {
-    return json(res, 403, { error: `bot 只能看自己的待办：你是 ${who.id}。` });
+    try {
+      const res = await db(`wb_agents?id=eq.${encodeURIComponent(who.id)}&select=kind&limit=1`);
+      const rows = await readJson<any[]>(res);
+      isRelay = Array.isArray(rows) && rows[0]?.kind === 'relay';
+    } catch {
+      isRelay = false;
+    }
+    if (!isRelay) return json(res, 403, { error: `bot 只能看自己的待办：你是 ${who.id}。` });
   }
-  const agent = who.role === 'agent' ? who.id : (asked || null);
+  const agent = asked && (who.role === 'owner' || asked === who.id || isRelay)
+    ? asked
+    : (who.role === 'agent' ? who.id : null);
 
   try {
     const tasks = agent
