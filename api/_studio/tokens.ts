@@ -7,7 +7,7 @@ import { wbAgent } from '../_identity';
 const TOKEN_FIELDS = ['tokens_in', 'tokens_out', 'waste_tokens'] as const;
 
 const TOKEN_KEYS = new Set<string>([
-  'day', 'project', 'project_id', 'tokens_in', 'tokens_out', 'waste_tokens',
+  'day', 'project', 'project_id', 'task_id', 'tokens_in', 'tokens_out', 'waste_tokens',
   'waste_reason', 'model', 'sessions', 'note',
 ]);
 
@@ -72,13 +72,18 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         return json(res, 400, { error: 'sessions must be a whole number.' });
       }
 
-      const written = await db('wb_token_usage?on_conflict=agent,day,project_key&select=*', {
+      // 按任务归集（R12）：同一 bot 同一天多任务按 task_id 拆行，不传就落原来那行。
+      const taskId = uuidOrNull(body.task_id);
+      if (taskId === undefined) return json(res, 400, { error: 'task_id 不是合法任务 id。' });
+
+      const written = await db('wb_token_usage?on_conflict=agent,day,project_key,task_key&select=*', {
         method: 'POST',
         headers: { Prefer: 'resolution=merge-duplicates,return=representation' },
         body: JSON.stringify({
           agent,
           day,
           project_id: projectId,
+          task_id: taskId,
           tokens_in: tokensIn,
           tokens_out: tokensOut,
           waste_tokens: waste,
@@ -95,8 +100,33 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
 
     if (req.method === 'GET') {
-      const owner = await getOwner(req);
-      if (!owner) return json(res, 401, { error: 'Sign in required.' });
+      // 按任务汇总（R12）：bot 拿自己的令牌就能查“这一单花了多少”。
+      const taskId = uuidOrNull(req.query.task);
+      if (taskId === undefined) return json(res, 400, { error: 'task 不是合法任务 id。' });
+      const agent = await wbAgent(req);
+      const owner = agent ? null : await getOwner(req);
+      if (!agent && !owner) return json(res, 401, { error: 'Sign in required.' });
+
+      if (taskId) {
+        const rows = await readJson<any[]>(
+          await db(`wb_token_usage?task_id=eq.${taskId}&select=*&order=day.asc&limit=500`),
+        );
+        const list = Array.isArray(rows) ? rows : [];
+        const totals = list.reduce(
+          (acc, r) => ({
+            tokens_in: acc.tokens_in + (Number(r.tokens_in) || 0),
+            tokens_out: acc.tokens_out + (Number(r.tokens_out) || 0),
+            waste_tokens: acc.waste_tokens + (Number(r.waste_tokens) || 0),
+            days: acc.days + 1,
+          }),
+          { tokens_in: 0, tokens_out: 0, waste_tokens: 0, days: 0 },
+        );
+        return json(res, 200, { task_id: taskId, rows: list, totals });
+      }
+
+      if (!owner) {
+        return json(res, 403, { error: '整表列表只有 owner 能看；bot 用 ?task=<任务 id> 查单条成本。' });
+      }
       const day = parseDay(req.query.day);
       const filter = day ? `day=eq.${day}` : `day=gte.${new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10)}`;
       const response = await db(`wb_token_usage?select=*&${filter}&order=day.desc,agent.asc&limit=500`);
