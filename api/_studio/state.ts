@@ -6,6 +6,51 @@ import {
 
 type Row = Record<string, any>;
 
+/** bot 无参拉全站 = 237 KB ≈ 6 万 token（R8）。这里只回摘要：谁在等我、有多少单、最新变化。 */
+async function summaryPayload(who: { role: string; id: string }) {
+  const [tasks, dispatches, projects] = await Promise.all([
+    safeRows2('wb_tasks?select=id,title,status,assignee_agent,updated_at,verified_at,blocked_on_agent,blocked_on_task&order=updated_at.desc&limit=2000'),
+    safeRows2('wb_dispatches?select=id,status,target_agent,headline&status=in.(pending,claimed,delivered)&order=created_at.desc&limit=200'),
+    safeRows2('wb_projects?select=id,name,status&limit=400'),
+  ]);
+  const byStatus: Record<string, number> = {};
+  for (const t of tasks) byStatus[t.status] = (byStatus[t.status] ?? 0) + 1;
+  const done = tasks.filter((t) => t.status === 'completed');
+  const verified = done.filter((t) => t.verified_at).length;
+  return {
+    view: 'summary',
+    viewer: who,
+    generatedAt: new Date().toISOString(),
+    counts: {
+      projects: projects.length,
+      tasks: tasks.length,
+      byStatus,
+      done: done.length,
+      verified,
+      deliverable: done.length > 0 && verified === done.length,
+      openDispatches: dispatches.length,
+    },
+    waiting: tasks
+      .filter((t) => t.blocked_on_agent || t.blocked_on_task)
+      .slice(0, 20)
+      .map((t) => ({ task_id: t.id, title: t.title, blocked_on_agent: t.blocked_on_agent, blocked_on_task: t.blocked_on_task })),
+    mine: tasks.filter((t) => t.assignee_agent === who.id && t.status !== 'completed').slice(0, 20)
+      .map((t) => ({ task_id: t.id, title: t.title, status: t.status })),
+    recent: tasks.slice(0, 10).map((t) => ({ task_id: t.id, title: t.title, status: t.status, updated_at: t.updated_at })),
+    hint: '要明细：GET /api/studio/my?agent=<你的 id>（≤2 KB）或 ?day=YYYY-MM-DD；?full=1 给旧的全量响应。',
+  };
+}
+
+async function safeRows2(path: string): Promise<Row[]> {
+  try {
+    const res = await db(path);
+    const data = await readJson<Row[]>(res);
+    return Array.isArray(data) ? data : [];
+  } catch {
+    return [];
+  }
+}
+
 const STAGE_INDEX: Record<string, number> = Object.fromEntries(STAGES.map((s, i) => [s, i + 1]));
 
 async function rows(path: string): Promise<Row[]> {
@@ -39,6 +84,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (!who) return;
 
   try {
+    // R8：bot 不带窗口就拉整站是 237 KB ≈ 6 万 token 的白烧。owner 的看板行为不变。
+    if (who.role === 'agent' && req.query.full !== '1' && !parseDay(req.query.day)) {
+      return json(res, 200, await summaryPayload(who));
+    }
     const day = parseDay(req.query.day) ?? today();
     const from = addDays(day, -30);
     const to = addDays(day, 60);
@@ -161,6 +210,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     const projected: Row[] = projects.map((p) => {
       const pt = tasksByProject.get(p.id) ?? [];
       const done = pt.filter((t) => t.status === 'completed').length;
+      const verified = pt.filter((t) => t.verified_at).length;
       const ratio = pt.length ? done / pt.length : 0;
       const stageIdx = STAGE_INDEX[p.stage] ?? 1;
       const progress = Number(p.progress) > 0
@@ -200,6 +250,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         progressPct: progress,
         taskCount: pt.length,
         taskDone: done,
+        // R10：Done 是执行方的声明，可交付看 verified。12/12 Done 但 0 verified 就是不可交付。
+        taskVerified: verified,
+        deliverable: done > 0 && verified === done,
         activeTasks: pt.filter((t) => t.status !== 'completed').length,
         participants: [...participants.values()]
           .map((x) => ({ ...x, name: agentName.get(x.agent) ?? x.agent }))
