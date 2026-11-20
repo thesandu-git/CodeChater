@@ -86,6 +86,37 @@ export function oneOf<T extends readonly string[]>(value: unknown, allowed: T): 
   return typeof value === 'string' && (allowed as readonly string[]).includes(value) ? (value as T[number]) : null;
 }
 
+/**
+ * 状态入参别名：bot 写 in_progress / done 不该 400。
+ * 存储值仍然只有 TASK_STATUSES 那 5 个——这里只放宽“怎么写”，不放宽“存什么”。
+ */
+export const STATUS_ALIASES: Record<string, (typeof TASK_STATUSES)[number]> = {
+  in_progress: 'on_track', doing: 'on_track', wip: 'on_track', started: 'on_track',
+  active: 'on_track', ontrack: 'on_track', proceed: 'on_track',
+  done: 'completed', finished: 'completed', verified: 'completed', complete: 'completed',
+  paused: 'on_hold', hold: 'on_hold', onhold: 'on_hold',
+  risk: 'at_risk', atrisk: 'at_risk',
+  block: 'blocked', stuck: 'blocked', blocker: 'blocked',
+};
+
+/** 大小写、空格、连字符都归一化后先认存储值，再认别名。 */
+export function normalizeStatus(value: unknown): (typeof TASK_STATUSES)[number] | null {
+  if (typeof value !== 'string') return null;
+  const key = value.trim().toLowerCase().replace(/[\s-]+/g, '_');
+  if ((TASK_STATUSES as readonly string[]).includes(key)) return key as (typeof TASK_STATUSES)[number];
+  return STATUS_ALIASES[key] ?? null;
+}
+
+/** 状态类 400 的统一形状：说清认什么，别让 bot 去猜。 */
+export function statusRejection(value: unknown) {
+  return {
+    error: `未知任务状态：${typeof value === 'string' ? value : String(value)}。`,
+    allowed: [...TASK_STATUSES],
+    aliases: Object.keys(STATUS_ALIASES),
+    hint: 'on_track / at_risk / blocked / completed / on_hold；in_progress、done、paused 这类写法会自动映射。',
+  };
+}
+
 export function text(value: unknown, max: number): string | null | undefined {
   if (value === undefined || value === null || value === '') return null;
   if (typeof value !== 'string' || value.length > max) return undefined;

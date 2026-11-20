@@ -2,7 +2,7 @@ import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { db, readJson } from '../_lib';
 import { closeDispatches, queueDispatch } from './_dispatch';
 import {
-  PRIORITIES, TASK_STATUSES, json, num, oneOf, requireIdentity, text, uuid,
+  PRIORITIES, TASK_STATUSES, json, num, normalizeStatus, oneOf, requireIdentity, statusRejection, text, uuid,
 } from './_shared';
 
 type Row = Record<string, any>;
@@ -107,7 +107,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       }
       const parentId = uuid(body.parent_id);
       if (parentId === undefined) return json(res, 400, { error: '父任务 id 无效。' });
-      const status = oneOf(body.status, TASK_STATUSES) ?? 'on_track';
+      const requested = body.status === undefined || body.status === null || body.status === ''
+        ? 'on_track'
+        : normalizeStatus(body.status);
+      if (!requested) return json(res, 400, statusRejection(body.status));
+      const status = requested;
 
       const assignee = text(body.assignee_agent, 32) ?? null;
       if (assignee && await unregistered(assignee)) return json(res, 400, notRegistered(assignee, '执行方'));
@@ -134,6 +138,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         start_at: text(body.start_at, 10) ?? null,
         due_at: text(body.due_at, 10) ?? null,
         blocked_reason: text(body.blocked_reason, 400) ?? null,
+        acceptance: text(body.acceptance, 4000) ?? null,
+        verifier_agent: text(body.verifier_agent, 32) ?? null,
+        blocked_on_agent: text(body.blocked_on_agent, 32) ?? null,
+        blocked_on_task: uuid(body.blocked_on_task) ?? null,
         order_index: num(body.order_index, 0, 1e6) ?? 0,
         source: who.role === 'agent' ? `agent:${who.id}` : 'owner',
         completed_at: status === 'completed' ? new Date().toISOString() : null,
@@ -201,13 +209,18 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         patch.plan = value ?? '';
       }
       if (body.status !== undefined) {
-        const status = oneOf(body.status, TASK_STATUSES);
-        if (!status) return json(res, 400, { error: '未知任务状态。' });
+        const status = normalizeStatus(body.status);
+        if (!status) return json(res, 400, statusRejection(body.status));
         if (status !== task.status) {
           patch.status = status;
           statusChanged = true;
           patch.completed_at = status === 'completed' ? new Date().toISOString() : null;
           if (status === 'completed') patch.progress = 100;
+          // 离开 blocked 就不再挂“我在等谁”，否则看板会一直显示等一个已经解决的阻塞。
+          if (status !== 'blocked') {
+            patch.blocked_on_agent = null;
+            patch.blocked_on_task = null;
+          }
           if (status === 'blocked' && body.blocked_reason === undefined && !task.blocked_reason) {
             patch.blocked_reason = '未说明原因';
           }
@@ -239,6 +252,54 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         const value = text(body[field], field === 'blocked_reason' ? 400 : 10);
         if (value === undefined) return json(res, 400, { error: `${field} 太长。` });
         patch[field] = value;
+      }
+
+      // ── 验收（R10）：completed 是执行方的声明，verified 只能由验收人落 ──
+      if (body.acceptance !== undefined) {
+        const value = text(body.acceptance, 4000);
+        if (value === undefined) return json(res, 400, { error: 'acceptance 太长（≤4000）。' });
+        patch.acceptance = value;
+      }
+      if (body.verifier_agent !== undefined) {
+        const value = text(body.verifier_agent, 32);
+        if (value === undefined) return json(res, 400, { error: 'verifier_agent 太长（≤32）。' });
+        if (value && await unregistered(value)) return json(res, 400, notRegistered(value, '验收人'));
+        patch.verifier_agent = value;
+        if (!value) { patch.verified_at = null; patch.verified_by = null; }
+      }
+      if (body.verified !== undefined) {
+        const verifier = body.verifier_agent !== undefined ? (text(body.verifier_agent, 32) ?? null) : task.verifier_agent;
+        if (!verifier) {
+          return json(res, 400, {
+            error: '这条任务没有验收人，落不了 verified。',
+            hint: '先 PATCH {verifier_agent:"<bot id>"} 指定验收人，再由它 PATCH {verified:true}。',
+          });
+        }
+        if (!(who.role === 'agent' && who.id === verifier)) {
+          return json(res, 403, { error: `只有验收人 ${verifier} 能落 verified，你是 ${who.id}。`, verifier });
+        }
+        patch.verified_at = body.verified ? new Date().toISOString() : null;
+        patch.verified_by = body.verified ? who.id : null;
+      }
+
+      // ── 我在等谁（R11）──
+      for (const field of ['blocked_on_agent'] as const) {
+        if (body[field] === undefined) continue;
+        const value = text(body[field], 32);
+        if (value === undefined) return json(res, 400, { error: `${field} 太长（≤32）。` });
+        patch[field] = value;
+      }
+      if (body.blocked_on_task !== undefined) {
+        const value = uuid(body.blocked_on_task);
+        if (value === undefined) return json(res, 400, { error: 'blocked_on_task 不是合法任务 id。' });
+        patch.blocked_on_task = value;
+      }
+      if ((body.blocked_on_agent || body.blocked_on_task) && body.status === undefined
+        && task.status !== 'blocked') {
+        patch.status = 'blocked';
+        statusChanged = true;
+        patch.completed_at = null;
+        if (body.blocked_reason === undefined && !task.blocked_reason) patch.blocked_reason = '在等别人';
       }
       if (body.order_index !== undefined) {
         const order = num(body.order_index, 0, 1e6);
