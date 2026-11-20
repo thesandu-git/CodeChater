@@ -55,6 +55,7 @@ async function candidates(
   take: number,
   cover: boolean,
   coverPlatformIds: string[] | null,
+  since: string | null,
 ): Promise<Row[]> {
   const nowIso = new Date().toISOString();
   const where = [`status=eq.pending`, `expires_at=gt.${nowIso}`];
@@ -79,6 +80,8 @@ async function candidates(
     where.push('relay_agent=is.null');
   }
   if (target) where.push(`target_agent=eq.${encodeURIComponent(target)}`);
+  // 增量（R7）：只取这个时间之后创建的派单，别让轮询每轮都捞全部历史。
+  if (since) where.push(`created_at=gte.${encodeURIComponent(since)}`);
   const response = await db(
     `wb_dispatches?select=*&${where.join('&')}&order=priority_rank.asc,created_at.asc&limit=${take}`,
   );
@@ -140,6 +143,15 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     const take = Math.round(num(req.query.take, 1, 10) ?? 1);
     const waitS = Math.min(Math.max(num(req.query.wait, 0, MAX_WAIT_S) ?? DEFAULT_WAIT_S, 0), MAX_WAIT_S);
 
+    // 增量游标（R7）：传上一轮的 cursor，只取之后新建的派单。
+    const sinceRaw = text(req.query.since, 40);
+    if (sinceRaw === undefined) return json(res, 400, { error: 'since 太长。' });
+    const sinceDate = sinceRaw ? new Date(sinceRaw) : null;
+    if (sinceRaw && (!sinceDate || Number.isNaN(sinceDate.getTime()))) {
+      return json(res, 400, { error: 'since 需要 ISO 时间，例如 2026-11-20T09:00:00Z。', got: sinceRaw });
+    }
+    const sinceIso = sinceDate ? sinceDate.toISOString() : null;
+
     await Promise.all([sweepExpired(), relay ? touchAgent(relay) : Promise.resolve()]);
 
     const startedAt = Date.now();
@@ -147,14 +159,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     const claimed: Row[] = [];
 
     if (waitS === 0) {
-      for (const row of await candidates(relay, target, take, cover, coverIds)) {
+      for (const row of await candidates(relay, target, take, cover, coverIds, sinceIso)) {
         const got = await claim(row, relay, who.id);
         if (got) claimed.push(got);
         if (claimed.length >= take) break;
       }
     } else {
       while (true) {
-        for (const row of await candidates(relay, target, take - claimed.length, cover, coverIds)) {
+        for (const row of await candidates(relay, target, take - claimed.length, cover, coverIds, sinceIso)) {
           const got = await claim(row, relay, who.id);
           if (got) claimed.push(got);
           if (claimed.length >= take) break;
@@ -193,6 +205,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         ? { warning: '你的登记里没有 platform，cover 会代领所有平台的单。补上：PATCH /api/studio/agents?id=<你自己> {"platform":"<你的平台>"}' }
         : {}),
       nextPollMs: claimed.length ? 0 : POLL_MS,
+      // 下一轮把这个原样传回来：只要之后新建的派单，不用每轮重扫。
+      cursor: new Date().toISOString(),
+      since: sinceIso,
       note: claimed.length
         ? '已领取（claimed）。叫醒 bot 后 PATCH /api/studio/dispatch?id=<id> {status:"delivered"}。'
         : '这段时间没有新派单；按 nextPollMs 继续待命。',

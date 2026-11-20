@@ -58,7 +58,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     const subtasks = await list(`wb_tasks?parent_id=eq.${task.id}&select=*&order=order_index.asc&limit=50`);
     const attachments = await list(`wb_attachments?task_id=eq.${task.id}&select=id,filename,mime,size_bytes,uploaded_by,created_at&order=created_at.asc&limit=100`);
     const milestones = await list(`wb_milestones?project_id=eq.${task.project_id}&select=*&order=due_at.asc&limit=20`);
-    const siblings = await list(`wb_tasks?project_id=eq.${task.project_id}&select=*&order=order_index.asc&limit=100`);
+    const siblings = await list(`wb_tasks?project_id=eq.${task.project_id}&select=id,title,status,order_index&order=order_index.asc&limit=100`);
 
     const base = origin(req);
     const label: Record<string, string> = {
@@ -79,6 +79,15 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       '',
       '## 任务规划',
       task.plan ? task.plan : '（还没写，先补一段可执行的步骤再动手。）',
+      '',
+      '## 验收',
+      task.acceptance ? task.acceptance : '（没写验收标准——按任务规划交付，并在回传里写清你怎么验的。）',
+      task.verifier_agent
+        ? `验收人：${task.verifier_agent}（只有它能 PATCH {verified:true}；你的 done 只是声明）`
+        : '验收人：未指定（这条做完 = completed，还不等于可交付）',
+      task.blocked_on_agent || task.blocked_on_task
+        ? `正在等：${task.blocked_on_agent ?? '（未写人名）'}${task.blocked_on_task ? ` 的任务 ${task.blocked_on_task}` : ''}`
+        : '',
       '',
       '## 子任务',
       subtasks.length
@@ -101,10 +110,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         : '- 里程碑：无',
       '',
       '## 回传（必做）',
-      `1. 推进了：POST ${base}/api/studio/report，body {"project":"${project.name}","kind":"progress","summary":"一句话","outcome":"advanced","percent":<0-100>}`,
-      `2. 完成这条任务：PATCH ${base}/api/studio/tasks?id=${task.id}，body {"status":"completed"}`,
-      `3. 卡住或需要主人检查：POST ${base}/api/studio/check，body {"task_id":"${task.id}","reason":"卡在哪"}`,
-      `4. token 记账：POST ${base}/api/studio/tokens，{ "project":"${project.name}", "tokens_in":n, "tokens_out":n, "waste_tokens":n, "waste_reason":"仅当 >0" }`,
+      `0. 先看有没有别的单：GET ${base}/api/studio/my?agent=<你的 id>（≤2 KB，别去拉 /state）`,
+      `1. 做完这条：POST ${base}/api/studio/done，body {"task_id":"${task.id}","summary":"≤4000 字：改了什么、怎么验的","tokens_in":n,"tokens_out":n,"idempotency_key":"可选"}`,
+      '   —— 一次落三件：汇报 + token 记账 + 任务 completed；同一 idempotency_key 重放返回 duplicate，不重复写',
+      `2. 中途推进：POST ${base}/api/studio/report，body {"project":"${project.name}","kind":"progress","summary":"一句话","outcome":"advanced","percent":<0-100>}`,
+      `3. 卡住或等别人：PATCH ${base}/api/studio/tasks?id=${task.id}，body {"status":"blocked","blocked_reason":"卡在哪","blocked_on_agent":"<在等谁>","blocked_on_task":"<等哪条任务>"}`,
+      `4. 汇报写错了：PATCH ${base}/api/studio/report?id=<汇报 id>，body {"summary":"改后的"}（只限本人 24 小时内，旧值留档）`,
       '',
       '不要改任务的状态之外的项目字段；阶段和变现口径由制定层决定。所有回传都用 `Authorization: Bearer <你的 bridge 令牌>`。',
     ].join('\n');
@@ -117,6 +128,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       attachments,
       prompt,
       contract: {
+        my: `${base}/api/studio/my?agent=${task.assignee_agent ?? '<bot id>'}`,
+        done: `${base}/api/studio/done`,
         report: `${base}/api/studio/report`,
         tokens: `${base}/api/studio/tokens`,
         complete: `${base}/api/studio/tasks?id=${task.id}`,

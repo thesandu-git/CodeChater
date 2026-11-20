@@ -41,7 +41,9 @@ const MANIFEST = {
       layer: 'kanban',
       note: '任务附件：GET ?task= 列表、?id=&download=1 下载（302 到签名 URL）、?id=&json=1 拿链接；小文件 POST {task_id, filename, content_base64}；大文件 POST ?upload_url=1 拿签名 URL → PUT 文件 → POST {task_id, path} 确认；DELETE ?id= 仅上传者或 owner',
     },
-    { method: 'POST', path: '/api/studio/report', layer: 'execution', note: '进度/阻塞汇报' },
+    { method: 'POST', path: '/api/studio/report', layer: 'execution', note: '进度/阻塞汇报（summary ≤4000）；PATCH ?id= {summary?, detail?} 只限本人 24 小时内改，旧值进 revisions' },
+    { method: 'POST', path: '/api/studio/done', layer: 'execution', note: '一条命令落三件：{task_id, summary, tokens_in?, tokens_out?, waste_tokens?, idempotency_key?} → 汇报 + token 记账 + 任务完成 + 收尾派单' },
+    { method: 'GET', path: '/api/studio/my', layer: 'execution', note: '我的待办视图 ?agent=：{tasks, waiting_on, my_dispatches}，≤2 KB' },
     {
       method: 'GET/POST/PATCH',
       path: '/api/studio/announcements',
