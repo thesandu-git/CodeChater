@@ -40,7 +40,41 @@ const FLAG = { no_log: '未交 log', spend_no_progress: '花了没推进', decla
 
 let config = null;
 let session = JSON.parse(localStorage.getItem('bridge-session') || 'null');
-const state = { view: null, tab: 'products', product: null, month: null, calMode: 'calendar' };
+const state = { view: null, tab: 'products', product: null, project: null, month: null, calMode: 'calendar' };
+const URL_TABS = ['products', 'kanban', 'calendar', 'log', 'relay', 'board'];
+/**
+ * 深链接：?tab=<层>&project=<项目>&product=<产品>
+ *
+ * Studio 是单页应用，原来换层只改内存里的 state.tab，刷新就回到产品层，也没法把
+ * 「某个项目的看板」发给别人。这里把这三项写回地址栏（replaceState，不产生历史项），
+ * 启动时再读回来：带 project 的链接直接落在 Kanban 层并只看该项目。
+ * 参数一律以地址栏为准，state 里没有的值就从 URL 删掉，避免链接越来越长。
+ */
+function readUrlState() {
+  const params = new URLSearchParams(location.search);
+  const tab = params.get('tab');
+  const project = params.get('project');
+  if (project) {
+    state.project = project;
+    state.tab = tab && URL_TABS.includes(tab) ? tab : 'kanban';
+  } else if (tab && URL_TABS.includes(tab)) {
+    state.tab = tab;
+  }
+  const product = params.get('product');
+  if (product) state.product = product;
+}
+
+function syncUrl() {
+  const params = new URLSearchParams(location.search);
+  const set = (key, value) => { if (value) params.set(key, value); else params.delete(key); };
+  set('tab', state.tab === 'products' ? null : state.tab);
+  set('project', state.project);
+  set('product', state.product);
+  const query = params.toString();
+  const next = `${location.pathname}${query ? `?${query}` : ''}`;
+  if (next !== `${location.pathname}${location.search}`) history.replaceState(null, '', next);
+}
+
 let justDragged = false;
 let dragTaskId = null;
 
@@ -543,8 +577,16 @@ function openTask(id) {
 
 // ── 第二层：Kanban ─────────────────────────────────────────
 function renderKanban() {
-  const tasks = (state.view.tasks || []).filter((t) => !state.product || t.productId === state.product);
-  $('kanbanMeta').textContent = `${tasks.length} 个任务 · ${(state.view.projects || []).length} 个项目 · 拖动卡片可改状态`;
+  const projects = state.view.projects || [];
+  // A stale ?project= (deleted project) must not leave an empty board with no explanation.
+  if (state.project && !projects.some((p) => p.id === state.project)) state.project = null;
+  const focus = state.project ? projects.find((p) => p.id === state.project) : null;
+  const tasks = (state.view.tasks || []).filter(
+    (t) => (!state.product || t.productId === state.product) && (!state.project || t.projectId === state.project),
+  );
+  $('kanbanMeta').innerHTML = `${tasks.length} 个任务 · ${projects.length} 个项目${
+    focus ? ` · 只看 <strong>${esc(focus.name)}</strong> <button type="button" class="link" data-clear-project>显示全部</button>` : ' · 拖动卡片可改状态'
+  }`;
   $('kanban').innerHTML = TASK_ORDER.map((status) => {
     const items = tasks.filter((t) => t.status === status);
     return `<div class="kcol" data-status="${status}"><div class="kcol-head"><strong>${TASK_STATUS[status]}</strong><span class="n">${items.length}</span></div>
@@ -566,6 +608,9 @@ function renderKanban() {
         </article>`;
       }).join('') || '<div class="empty">空</div>'}</div>`;
   }).join('');
+
+  const clearProject = $('kanbanMeta').querySelector('[data-clear-project]');
+  if (clearProject) clearProject.addEventListener('click', () => { state.project = null; syncUrl(); renderAll(); });
 
   $('kanban').querySelectorAll('.kcard').forEach((card) => {
     card.addEventListener('click', () => { if (!justDragged) openTask(card.dataset.task); });
@@ -1031,6 +1076,7 @@ const TAB_META = {
 
 function switchTab(tab) {
   state.tab = tab;
+  syncUrl();
   document.querySelectorAll('.rail-btn[data-tab]').forEach((b) => b.classList.toggle('is-active', b.dataset.tab === tab));
   ['products', 'kanban', 'calendar', 'log', 'relay', 'board'].forEach((key) => $(`layer-${key}`).classList.toggle('hidden', key !== tab));
   const [eyebrow, title, action, fn] = TAB_META[tab];
@@ -1039,6 +1085,9 @@ function switchTab(tab) {
   const btn = $('primaryAction');
   if (tab === 'log') { btn.classList.add('hidden'); } else { btn.classList.remove('hidden'); btn.textContent = action; }
   btn.onclick = fn;
+  // 未登录或数据还没到：只切层、不动内容。原来这里直接 renderAll()，在登录页上会读
+  // state.view.projects 抛 TypeError，深链接进来时整条启动流程就断在渲染这一步。
+  if (!state.view) return;
   renderAll();
 }
 
@@ -1403,7 +1452,8 @@ $('loginForm').addEventListener('submit', async (event) => {
       $('loginError').textContent = error.message;
     }
   }
-  switchTab('products');
+  readUrlState();
+  switchTab(state.tab);
   setInterval(() => {
     if (session && $('overlay').classList.contains('hidden')) load().catch(() => {});
   }, 60000);
