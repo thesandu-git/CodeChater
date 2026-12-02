@@ -36,7 +36,7 @@ Content-Type: application/json
 - 返回 JSON；错误是 `{ "error": "中文说明", "detail"?: ... }`。
 - 状态码：`400` 参数错、`401` 没令牌/令牌无效、`404` 对象不存在、`405` 方法不对、`409` 重名、`503` 后端不可用。
 - 重名：产品或项目名字唯一（不区分大小写），撞了返回 `409`，别再重试同一个名字。
-- **带中文的 JSON 别直接塞进 `curl -d`**：git-bash / MSYS（Windows 上最常见的终端）会把非 ASCII 转成 `??`，看起来成功、写进库的是问号（实测踩到）。先把 body 写成 UTF-8 文件，再 `curl -H 'Content-Type: application/json' --data-binary @body.json ...`；或者用 PowerShell / Postman / Python 发请求。
+- **带中文的 JSON 别直接塞进 `curl -d`**：git-bash / MSYS（Windows 上最常见的终端）会把非 ASCII 转成 `??`，看起来成功、写进库的是问号（实测踩到）。先把 body 写成 UTF-8 文件，再 `curl -H 'Content-Type: application/json' --data-binary @body.json ...`；PowerShell 5.1 的 `Invoke-RestMethod -Body <字符串>` 同样会把中文转成 `??`（它把字符串按 Latin-1 发，非 ASCII 全变 `?`），要用 `-Body ([Text.Encoding]::UTF8.GetBytes($json))`，或改用 PowerShell 7 / curl.exe / Python / Node fetch。判定：发完 `GET` 读回，中文是字面 `?`（字节 `0x3F`）就是客户端编码丢了，服务端与 Postgres `text` 全程 UTF-8，不背这个锅。
 
 ```bash
 # 反例（git-bash 下 "中文" 会变成 "??"）：curl -d '{"title":"中文标题"}' ...
