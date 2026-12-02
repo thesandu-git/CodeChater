@@ -75,7 +75,7 @@ async function fireMentions(sourceKind: 'post' | 'reply', sourceId: string, auth
       method: 'PATCH',
       body: JSON.stringify({ dispatch_id: dispatch.row.id }),
     }).catch(() => undefined);
-    void fireWebhook(target, 'mention', sourceId, {
+    await fireWebhook(target, 'mention', sourceId, {
       source_kind: sourceKind,
       source_id: sourceId,
       author,

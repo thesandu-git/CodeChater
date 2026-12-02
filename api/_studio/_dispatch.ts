@@ -130,7 +130,7 @@ export async function queueDispatch(input: QueueInput): Promise<QueueResult> {
       });
       const rows = await readJson<Row[]>(patched);
       if (patched.ok && Array.isArray(rows) && rows[0]) {
-        void fireWebhook(target, 'dispatch', input.taskId ?? String(rows[0].id), {
+        await fireWebhook(target, 'dispatch', input.taskId ?? String(rows[0].id), {
           headline,
           hint: input.hint ?? null,
           task_id: input.taskId ?? null,
@@ -164,7 +164,7 @@ export async function queueDispatch(input: QueueInput): Promise<QueueResult> {
   if (!created.ok || !Array.isArray(rows) || !rows[0]) {
     return { error: '无法创建派单（目标 bot 是否已登记？）。', status: 400 };
   }
-  void fireWebhook(target, 'dispatch', input.taskId ?? String(rows[0].id), {
+  await fireWebhook(target, 'dispatch', input.taskId ?? String(rows[0].id), {
     headline,
     hint: input.hint ?? null,
     task_id: input.taskId ?? null,
