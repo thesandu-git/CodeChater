@@ -18,3 +18,4 @@ export { default as announcements } from './announcements';
 export { default as attachments } from './attachments';
 export { default as tokens } from './tokens';
 export { default as logs } from './logs';
+export { default as discuss } from './discuss';
