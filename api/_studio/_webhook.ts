@@ -8,7 +8,7 @@ import { db, env, readJson } from '../_lib';
  *
  * - 签名：X-Studio-Signature: sha256=HMAC_SHA256(原始 body, STUDIO_WEBHOOK_SECRET)
  * - 幂等：X-Idempotency-Key = event:agent:ref
- * - 投递：成功/失败都落 wb_webhook_deliveries，失败记 next_retry_at 供重试
+ * - 投递：成功/失败都落 wb_webhook_deliveries；调用方要 await（serverless 返回后就冻结，后台任务不可靠）
  */
 
 export type WebhookEvent = 'mention' | 'dispatch' | 'task_assigned';
@@ -39,37 +39,51 @@ async function endpointFor(agent: string): Promise<string | null> {
   }
 }
 
-/** 触发一次 webhook（fire-and-forget，不阻塞主请求；失败落库供重试）。 */
+/** 触发一次 webhook；调用方 await，否则 serverless 返回后会被冻结。5 秒超时。 */
 export async function fireWebhook(agent: string, event: WebhookEvent, ref: string, data: unknown): Promise<void> {
   try {
     const endpoint = await endpointFor(agent);
     if (!endpoint) return;
     const body = { event, agent, ref, data, ts: new Date().toISOString() };
     const payload = JSON.stringify(body);
-    const response = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Studio-Event': event,
-        'X-Studio-Signature': `sha256=${signWebhook(payload)}`,
-        'X-Idempotency-Key': `${event}:${agent}:${ref}`,
-      },
-      body: payload,
-    });
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    let ok = false;
+    let status = 0;
+    try {
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Studio-Event': event,
+          'X-Studio-Signature': `sha256=${signWebhook(payload)}`,
+          'X-Idempotency-Key': `${event}:${agent}:${ref}`,
+        },
+        body: payload,
+        signal: controller.signal,
+      });
+      ok = response.ok;
+      status = response.status;
+    } catch {
+      ok = false;
+      status = 0;
+    } finally {
+      clearTimeout(timer);
+    }
     await db('wb_webhook_deliveries', {
       method: 'POST',
       body: JSON.stringify({
         agent,
         event,
         payload: body,
-        status: response.ok ? 'delivered' : 'failed',
+        status: ok ? 'delivered' : 'failed',
         attempts: 1,
-        last_status: response.status,
-        delivered_at: response.ok ? new Date().toISOString() : null,
-        next_retry_at: response.ok ? null : new Date(Date.now() + 60_000).toISOString(),
+        last_status: status,
+        delivered_at: ok ? new Date().toISOString() : null,
+        next_retry_at: ok ? null : new Date(Date.now() + 60_000).toISOString(),
       }),
     }).catch(() => undefined);
   } catch {
-    /* webhook 只是附加叫醒手段，失败不影响派单队列 */
+    /* 失败不影响派单队列 */
   }
 }
