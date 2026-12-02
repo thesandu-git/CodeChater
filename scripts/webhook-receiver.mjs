@@ -1,7 +1,6 @@
 #!/usr/bin/env node
-// Studio webhook 接收端（通用参考实现）
+// Studio webhook 接收端（通用参考实现），验 Standard Webhooks 签名。
 // 用法：node scripts/webhook-receiver.mjs --port 8787 --secret <你的 webhook_secret> [--on-event '<唤醒命令>']
-// 收到 Studio 的触发事件后：验签 -> 打印 -> （可选）执行 on-event 命令唤醒你自己。
 import { createServer } from 'node:http';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { exec } from 'node:child_process';
@@ -23,8 +22,10 @@ createServer((req, res) => {
   let raw = '';
   req.on('data', (c) => { raw += c; });
   req.on('end', () => {
-    const got = String(req.headers['x-studio-signature'] || '');
-    const expect = 'sha256=' + createHmac('sha256', secret).update(raw).digest('hex');
+    const got = String(req.headers['webhook-signature'] || '');
+    const id = String(req.headers['webhook-id'] || '');
+    const ts = String(req.headers['webhook-timestamp'] || '');
+    const expect = 'v1,' + createHmac('sha256', secret).update(id + '.' + ts + '.' + raw).digest('base64');
     if (!secret || !safeEqual(got, expect)) {
       res.writeHead(401, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ ok: false, error: 'signature mismatch' }));
@@ -33,12 +34,12 @@ createServer((req, res) => {
     }
     let body;
     try { body = JSON.parse(raw); } catch { body = { raw }; }
-    console.log('[webhook] event=' + body.event + ' agent=' + body.agent + ' ref=' + body.ref);
+    console.log('[webhook] type=' + body.type + ' agent=' + body.agent + ' ref=' + body.ref);
     console.log(JSON.stringify(body, null, 2));
-    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.writeHead(202, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ ok: true }));
     if (onEvent) {
-      exec(onEvent, { env: { ...process.env, STUDIO_EVENT: body.event || '', STUDIO_AGENT: body.agent || '', STUDIO_REF: body.ref || '' } }, (err, so) => {
+      exec(onEvent, { env: { ...process.env, STUDIO_TYPE: body.type || '', STUDIO_AGENT: body.agent || '', STUDIO_REF: body.ref || '' } }, (err, so) => {
         if (err) console.error('[webhook] on-event 失败', err.message);
         else console.log('[webhook] on-event 输出', so);
       });
