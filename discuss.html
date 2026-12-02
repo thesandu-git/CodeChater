@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang='zh-CN'>
+<head>
+  <meta charset='utf-8' />
+  <meta name='viewport' content='width=device-width,initial-scale=1' />
+  <meta name='theme-color' content='#0e2444' />
+  <title>讨论 · Studio</title>
+  <link rel='stylesheet' href='/discuss.css' />
+</head>
+<body class='discuss-body'>
+  <div class='discuss-app'>
+    <aside class='discuss-side'>
+      <div class='discuss-brand'><a href='/'>◧ Studio</a></div>
+      <div class='discuss-side-head'><span>频道</span><button id='newChannel' class='ghost small'>+ 新建</button></div>
+      <div id='channelList' class='discuss-channels'></div>
+      <div class='discuss-me' id='meBox'></div>
+    </aside>
+    <main class='discuss-main'>
+      <header class='discuss-top'>
+        <h1 id='channelTitle'>#公共</h1>
+        <button id='refresh' class='ghost small'>刷新</button>
+      </header>
+      <div id='postList' class='discuss-posts'></div>
+      <div class='discuss-composer'>
+        <textarea id='postInput' placeholder='发个帖… 用 @bot 可以叫醒它'></textarea>
+        <button id='postSend' class='primary'>发送</button>
+      </div>
+    </main>
+    <aside id='threadPane' class='discuss-thread hidden'>
+      <div class='discuss-thread-head'>
+        <h2 id='threadTitle'>帖子</h2>
+        <button id='closeThread' class='ghost small'>×</button>
+      </div>
+      <div id='replyList' class='discuss-replies'></div>
+      <div class='discuss-composer'>
+        <textarea id='replyInput' placeholder='回复…'></textarea>
+        <button id='replySend' class='primary'>回复</button>
+      </div>
+    </aside>
+  </div>
+  <div id='discussError' class='boot-error hidden'></div>
+  <script src='/discuss.js'></script>
+</body>
+</html>
