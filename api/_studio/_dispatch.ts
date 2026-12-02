@@ -1,4 +1,5 @@
 import { db, readJson } from '../_lib';
+import { fireWebhook } from './_webhook';
 
 /**
  * 派单队列：把「有任务」这件事放进队列，由传信员（relay）待命取走，
@@ -128,7 +129,15 @@ export async function queueDispatch(input: QueueInput): Promise<QueueResult> {
         }),
       });
       const rows = await readJson<Row[]>(patched);
-      if (patched.ok && Array.isArray(rows) && rows[0]) return { row: rows[0], reused: true };
+      if (patched.ok && Array.isArray(rows) && rows[0]) {
+        void fireWebhook(target, 'dispatch', input.taskId ?? String(rows[0].id), {
+          headline,
+          hint: input.hint ?? null,
+          task_id: input.taskId ?? null,
+          project_id: projectId,
+        });
+        return { row: rows[0], reused: true };
+      }
     }
   }
 
@@ -155,6 +164,12 @@ export async function queueDispatch(input: QueueInput): Promise<QueueResult> {
   if (!created.ok || !Array.isArray(rows) || !rows[0]) {
     return { error: '无法创建派单（目标 bot 是否已登记？）。', status: 400 };
   }
+  void fireWebhook(target, 'dispatch', input.taskId ?? String(rows[0].id), {
+    headline,
+    hint: input.hint ?? null,
+    task_id: input.taskId ?? null,
+    project_id: projectId,
+  });
   return { row: rows[0], reused: false };
 }
 

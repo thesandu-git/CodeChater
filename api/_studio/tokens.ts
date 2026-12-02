@@ -8,7 +8,7 @@ const TOKEN_FIELDS = ['tokens_in', 'tokens_out', 'waste_tokens'] as const;
 
 const TOKEN_KEYS = new Set<string>([
   'day', 'project', 'project_id', 'task_id', 'tokens_in', 'tokens_out', 'waste_tokens',
-  'waste_reason', 'model', 'sessions', 'note',
+  'waste_reason', 'model', 'sessions', 'note', 'conversations',
 ]);
 
 function money(value: unknown, label: string): number | null {
@@ -28,15 +28,17 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       const unknown = Object.keys(body).filter((key) => !TOKEN_KEYS.has(key));
       if (unknown.length) {
         return json(res, 400, {
-          error: `不认的字段：${unknown.join('、')}。token 记账只认 tokens_in / tokens_out / waste_tokens。`,
-          hint: '一天报一次当天总量，写成 {"tokens_in": <数字>, "tokens_out": <数字>}；空耗放 waste_tokens。total_tokens 这类字段不在契约里，会被记成 0。',
-          fields: TOKEN_FIELDS,
+          error: `不认的字段：${unknown.join('、')}。token 记账只认 tokens_in / tokens_out / waste_tokens / conversations。`,
+          hint: '一天报一次当天总量，写成 {tokens_in, tokens_out}；空耗放 waste_tokens；对话次数放 conversations。total_tokens 这类字段不在契约里。',
+          fields: [...TOKEN_FIELDS, 'conversations'],
         });
       }
-      if (!TOKEN_FIELDS.some((key) => body[key] !== undefined && body[key] !== null && body[key] !== '')) {
+      const hasTokenField = TOKEN_FIELDS.some((key) => body[key] !== undefined && body[key] !== null && body[key] !== '');
+      const hasConversations = body.conversations !== undefined && body.conversations !== null && body.conversations !== '';
+      if (!hasTokenField && !hasConversations) {
         return json(res, 400, {
-          error: 'body 里没有任何可识别的 token 数字：至少要给 tokens_in 或 tokens_out（waste_tokens 可选）。',
-          fields: TOKEN_FIELDS,
+          error: 'body 里没有任何可识别的数字：至少要给 tokens_in / tokens_out（waste_tokens 可选），或 conversations（对话次数）。',
+          fields: [...TOKEN_FIELDS, 'conversations'],
         });
       }
 
@@ -44,8 +46,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       const tokensIn = money(body.tokens_in, 'tokens_in');
       const tokensOut = money(body.tokens_out, 'tokens_out');
       const waste = money(body.waste_tokens, 'waste_tokens');
-      if (tokensIn === null || tokensOut === null || waste === null) {
-        return json(res, 400, { error: 'Token counts must be positive integers.' });
+      const conversations = money(body.conversations, 'conversations');
+      if (tokensIn === null || tokensOut === null || waste === null || conversations === null) {
+        return json(res, 400, { error: 'Token / conversation counts must be positive integers.' });
       }
       const reason = optionalText(body.waste_reason, 240);
       if (reason === undefined) return json(res, 400, { error: 'waste_reason is too long.' });
@@ -76,23 +79,26 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       const taskId = uuidOrNull(body.task_id);
       if (taskId === undefined) return json(res, 400, { error: 'task_id 不是合法任务 id。' });
 
+      const row: Record<string, unknown> = {
+        agent,
+        day,
+        project_id: projectId,
+        task_id: taskId,
+        tokens_in: tokensIn,
+        tokens_out: tokensOut,
+        waste_tokens: waste,
+        waste_reason: reason ?? null,
+        model: optionalText(body.model, 80) ?? null,
+        sessions,
+        note: optionalText(body.note, 500) ?? null,
+        updated_at: new Date().toISOString(),
+      };
+      if (hasConversations) row.conversations = conversations;
+
       const written = await db('wb_token_usage?on_conflict=agent,day,project_key,task_key&select=*', {
         method: 'POST',
         headers: { Prefer: 'resolution=merge-duplicates,return=representation' },
-        body: JSON.stringify({
-          agent,
-          day,
-          project_id: projectId,
-          task_id: taskId,
-          tokens_in: tokensIn,
-          tokens_out: tokensOut,
-          waste_tokens: waste,
-          waste_reason: reason ?? null,
-          model: optionalText(body.model, 80) ?? null,
-          sessions,
-          note: optionalText(body.note, 500) ?? null,
-          updated_at: new Date().toISOString(),
-        }),
+        body: JSON.stringify(row),
       });
       const rows = await readJson(written);
       if (!written.ok) return json(res, 400, { error: 'Could not save token usage.', detail: rows });
