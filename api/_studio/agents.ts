@@ -166,13 +166,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         capabilities: caps,
         contact: field(body.contact, 200) ?? null,
         endpoint: field(body.endpoint, 300) ?? null,
+        webhook_secret: field(body.webhook_secret, 200) ?? null,
         relay_agent: field(body.relay_agent, 32) ?? null,
         heartbeat_s: num(body.heartbeat_s, 15, 3600) ?? 60,
         notes: field(body.notes, 1000) ?? null,
         registered_by: who?.id ?? 'registry',
         updated_at: new Date().toISOString(),
       };
-      for (const key of ['platform', 'role', 'contact', 'endpoint', 'relay_agent', 'notes'] as const) {
+      for (const key of ['platform', 'role', 'contact', 'endpoint', 'webhook_secret', 'relay_agent', 'notes'] as const) {
         if (body[key] !== undefined && row[key] === null && typeof body[key] === 'string' && body[key].trim()) {
           return json(res, 400, { error: `${key} 太长。` });
         }
@@ -221,7 +222,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
       if (body.heartbeat === true) patch.last_seen_at = new Date().toISOString();
       for (const [key, max] of [['display_name', 80], ['platform', 40], ['role', 80], ['contact', 200],
-        ['endpoint', 300], ['relay_agent', 32], ['notes', 1000]] as const) {
+        ['endpoint', 300], ['webhook_secret', 200], ['relay_agent', 32], ['notes', 1000]] as const) {
         if (body[key] === undefined) continue;
         const value = field(body[key], max);
         if (value === undefined) return json(res, 400, { error: `${key} 太长。` });

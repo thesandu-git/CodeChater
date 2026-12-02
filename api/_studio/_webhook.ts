@@ -2,29 +2,38 @@ import { createHmac } from 'node:crypto';
 import { db, env, readJson } from '../_lib';
 
 /**
- * webhook 触发：bot 在 wb_agents 登记了 endpoint（自己的 webhook URL，例如 OpenBot 的
- * webhook routine），被 @ 或接到新任务时，Studio 主动 POST 一个签名事件过去叫醒它，
- * 不必等传信员轮询。没登记 endpoint 的 bot 仍走原派单队列 + 传信员叫醒，两条路并存。
+ * webhook 触发：bot 在 wb_agents 登记了 endpoint（自己的 webhook URL），被 @ 或接到新任务时，
+ * Studio 主动 POST 一个签名事件过去叫醒它，不必等传信员轮询。
+ * 没登记 endpoint 的 bot 仍走原派单队列 + 传信员叫醒，两条路并存。
  *
- * - 签名：X-Studio-Signature: sha256=HMAC_SHA256(原始 body, STUDIO_WEBHOOK_SECRET)
+ * - 签名：X-Studio-Signature: sha256=HMAC_SHA256(原始 body, 该 bot 的 webhook_secret)
+ *   没配 webhook_secret 时退回环境变量 STUDIO_WEBHOOK_SECRET。
  * - 幂等：X-Idempotency-Key = event:agent:ref
- * - 投递：成功/失败都落 wb_webhook_deliveries；调用方要 await（serverless 返回后就冻结，后台任务不可靠）
+ * - 投递：成功/失败都落 wb_webhook_deliveries；调用方要 await（serverless 返回后就冻结）。
  */
 
 export type WebhookEvent = 'mention' | 'dispatch' | 'task_assigned';
 
 type Row = Record<string, any>;
 
-function signingSecret(): string {
+export function signWebhook(payload: string, secret: string): string {
+  return createHmac('sha256', secret).update(payload).digest('hex');
+}
+
+async function secretFor(agent: string): Promise<string> {
+  try {
+    const response = await db(`wb_agents?id=eq.${encodeURIComponent(agent)}&select=webhook_secret&limit=1`);
+    const rows = await readJson<Row[]>(response);
+    const s = Array.isArray(rows) && rows[0] ? rows[0].webhook_secret : null;
+    if (typeof s === 'string' && s) return s;
+  } catch {
+    /* 读不到就用平台密钥兜底 */
+  }
   try {
     return env('STUDIO_WEBHOOK_SECRET');
   } catch {
     return 'studio-dev-secret';
   }
-}
-
-export function signWebhook(payload: string): string {
-  return createHmac('sha256', signingSecret()).update(payload).digest('hex');
 }
 
 async function endpointFor(agent: string): Promise<string | null> {
@@ -39,11 +48,11 @@ async function endpointFor(agent: string): Promise<string | null> {
   }
 }
 
-/** 触发一次 webhook；调用方 await，否则 serverless 返回后会被冻结。5 秒超时。 */
 export async function fireWebhook(agent: string, event: WebhookEvent, ref: string, data: unknown): Promise<void> {
   try {
     const endpoint = await endpointFor(agent);
     if (!endpoint) return;
+    const secret = await secretFor(agent);
     const body = { event, agent, ref, data, ts: new Date().toISOString() };
     const payload = JSON.stringify(body);
     const controller = new AbortController();
@@ -56,7 +65,7 @@ export async function fireWebhook(agent: string, event: WebhookEvent, ref: strin
         headers: {
           'Content-Type': 'application/json',
           'X-Studio-Event': event,
-          'X-Studio-Signature': `sha256=${signWebhook(payload)}`,
+          'X-Studio-Signature': `sha256=${signWebhook(payload, secret)}`,
           'X-Idempotency-Key': `${event}:${agent}:${ref}`,
         },
         body: payload,
